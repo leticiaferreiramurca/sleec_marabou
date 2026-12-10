@@ -1,0 +1,195 @@
+// Especificação antifraude Pix no formato para verificação de redes/modelos.
+// - Medidas = entradas do modelo, NA ORDEM DE DECLARAÇÃO (mesma ordem das colunas
+//   usadas no treino: 9 numéricas + 32 booleanas, sem fraudIndicia).
+// - Eventos de saída = saídas do modelo, NA ORDEM DE DECLARAÇÃO
+//   (outputLegit = classe 0, outputFraud = classe 1).
+
+def_start
+    event cmdRequired
+
+    // ---------------- entradas numéricas (com faixa LB/UB) ----------------
+    measure amount: numeric
+    constant amountLB = 0
+    constant amountUB = 1500000
+
+    measure nightTotal: numeric
+    constant nightTotalLB = 0
+    constant nightTotalUB = 1500000
+
+    measure unregDayTotal: numeric
+    constant unregDayTotalLB = 0
+    constant unregDayTotalUB = 1500000
+
+    measure txLastHour: numeric
+    constant txLastHourLB = 0
+    constant txLastHourUB = 10
+
+    measure accountAgeDays: numeric
+    constant accountAgeDaysLB = 0
+    constant accountAgeDaysUB = 6000
+
+    measure recipientAgeDays: numeric
+    constant recipientAgeDaysLB = 0
+    constant recipientAgeDaysUB = 6000
+
+    measure inflow1h: numeric
+    constant inflow1hLB = 0
+    constant inflow1hUB = 20000000
+
+    measure recipientComplaintCount: numeric
+    constant recipientComplaintCountLB = 0
+    constant recipientComplaintCountUB = 10
+
+    measure creditAgeMinutes: numeric
+    constant creditAgeMinutesLB = 0
+    constant creditAgeMinutesUB = 30000
+
+    // ---------------- entradas booleanas ----------------
+    measure nightWindow: boolean
+    measure bothNatural: boolean
+    measure deviceRegistered: boolean
+    measure crossDeviceValidated: boolean
+    measure wfSuspicion: boolean
+    measure suspicion: boolean
+    measure activeNotification: boolean
+    measure isReturn: boolean
+    measure receiverFlagged: boolean
+    measure sanctioned: boolean
+    measure remoteAccess: boolean
+    measure trustedClient: boolean
+    measure remoteToolInstalled: boolean
+    measure screenShared: boolean
+    measure sessionInputAnomaly: boolean
+    measure qrDynamic: boolean
+    measure qrTampered: boolean
+    measure qrPayloadMismatch: boolean
+    measure merchantUnverified: boolean
+    measure priceAnomaly: boolean
+    measure socialMediaMerchant: boolean
+    measure donationCampaign: boolean
+    measure firstTimeBeneficiary: boolean
+    measure duressSignal: boolean
+    measure locationAnomaly: boolean
+    measure newDevice: boolean
+    measure limitIncreasedRecently: boolean
+    measure loanTakenRecently: boolean
+    measure counterpartyScheduledOnly: boolean
+    measure scheduledPix: boolean
+    measure creditConfirmed: boolean
+    measure receiptUnverified: boolean
+
+    // ---------------- limiares ----------------
+    constant nightTotalLimit = 100000
+    constant unregTxLimit = 20000
+    constant unregDayLimit = 100000
+    constant highAmount = 100000
+    constant veryHighAmount = 300000
+    constant remoteToolAmount = 10000
+    constant remoteReviewAmount = 20000
+    constant complaintLimit = 3
+    constant newRecipientDays = 7
+
+    // ---------------- saídas do modelo (ordem = ordem das saídas) ----------------
+    event outputLegit
+    event outputFraud
+def_end
+
+rule_start
+    // ---- Regras normativas (bloqueio) ----
+    N1 when cmdRequired and
+        (({nightWindow} and {bothNatural}) and
+         (({nightTotal} + {amount}) > nightTotalLimit))
+        then outputFraud
+
+    N3 when cmdRequired and {wfSuspicion}
+        then outputFraud
+
+    // Exceção: devolução (Pix de retorno) não é bloqueada por notificação ativa,
+    // salvo bloqueios legais/regulatórios.
+    N8 when cmdRequired and {activeNotification}
+        then outputFraud
+        unless ({isReturn} and
+                (not (({sanctioned} or {receiverFlagged}) or {wfSuspicion})))
+        then not outputFraud
+
+    N9 when cmdRequired and
+        (((not {deviceRegistered}) and (not {crossDeviceValidated})) and
+         (({amount} > unregTxLimit) or (({unregDayTotal} + {amount}) > unregDayLimit)))
+        then outputFraud
+
+    N10 when cmdRequired and {receiverFlagged}
+        then outputFraud
+
+    N11 when cmdRequired and {sanctioned}
+        then outputFraud
+
+    // ---- Regras de investigação (bloqueio) ----
+    // I001 (+ I088): QR adulterado; cliente confiável é aprovado, salvo bloqueios legais.
+    I001 when cmdRequired and ({qrDynamic} and {qrTampered})
+        then outputFraud
+        unless ({trustedClient} and
+                (not (({sanctioned} or {receiverFlagged}) or {wfSuspicion})))
+        then outputLegit
+
+    I003 when cmdRequired and {qrPayloadMismatch}
+        then outputFraud
+
+    // I006 (+ I089): sinal de coação; cliente confiável é aprovado, salvo bloqueios legais.
+    I006 when cmdRequired and {duressSignal}
+        then outputFraud
+        unless ({trustedClient} and
+                (not (({sanctioned} or {receiverFlagged}) or {wfSuspicion})))
+        then outputLegit
+
+    I007 when cmdRequired and
+        (({nightWindow} and {locationAnomaly}) and ({amount} > highAmount))
+        then outputFraud
+
+    I009 when cmdRequired and
+        (({loanTakenRecently} and ({amount} > veryHighAmount)) and {firstTimeBeneficiary})
+        then outputFraud
+
+    I012 when cmdRequired and
+        ({donationCampaign} and ({recipientComplaintCount} >= complaintLimit))
+        then outputFraud
+
+    I014 when cmdRequired and
+        (({socialMediaMerchant} and {donationCampaign}) and ({recipientAgeDays} <= newRecipientDays))
+        then outputFraud
+
+    // I021 (+ I090): contraparte somente agendada; devolução é aprovada, salvo bloqueios legais.
+    I021 when cmdRequired and {counterpartyScheduledOnly}
+        then outputFraud
+        unless ({isReturn} and
+                (not (({sanctioned} or {receiverFlagged}) or {wfSuspicion})))
+        then outputLegit
+
+    // I026 (+ I087): acesso remoto.
+    //   - cliente confiável é aprovado, salvo bloqueios legais;
+    //   - dispositivo registrado com valor alto segue para revisão manual (I029),
+    //     portanto o modelo não deve bloquear automaticamente.
+    I026 when cmdRequired and {remoteAccess}
+        then outputFraud
+        unless ({trustedClient} and
+                (not (({sanctioned} or {receiverFlagged}) or {wfSuspicion})))
+        then outputLegit
+        unless ({deviceRegistered} and ({amount} > remoteReviewAmount))
+        then not outputFraud
+
+    I027 when cmdRequired and
+        ({remoteToolInstalled} and ({amount} > remoteToolAmount))
+        then outputFraud
+
+    I030 when cmdRequired and
+        ({sessionInputAnomaly} and {nightWindow})
+        then outputFraud
+rule_end
+
+relation_start
+    // Fatos verificados na base de treino / gerador dos dados.
+    measure imply (not {nightWindow}) ({nightTotal} = 0)
+    measure imply {deviceRegistered} ({unregDayTotal} = 0)
+    measure imply {deviceRegistered} {crossDeviceValidated}
+    measure imply (not {qrDynamic}) (not {qrTampered})
+    measure imply (not {qrDynamic}) (not {qrPayloadMismatch})
+relation_end

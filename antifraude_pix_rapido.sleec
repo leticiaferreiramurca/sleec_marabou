@@ -1,0 +1,70 @@
+// antifraude_pix_rapido.sleec
+// Versao enxuta para o SLEEC-PATROL. Mesma rede: saida/modelo_enviesado.onnx
+// ou saida/modelo_limpo.onnx (entrada [1,10], saidas [outputAllow, outputBlock]).
+// Medidas = entradas da rede, NESTA ORDEM. Valores em reais, dias e contagens.
+//
+// O que foi otimizado em relacao a versao completa:
+//  - 3 regras em vez de 10 (as demais estao comentadas no fim do bloco);
+//  - nenhum defeater: cada "unless" vira varias consultas ao verificador;
+//  - nenhuma relacao: "measure imply" e uma disjuncao e dobra a busca. A unica
+//    relacao da versao completa ja e garantida pelas proprias regras;
+//  - cada regra fixa o maximo de medidas booleanas e restringe as numericas,
+//    o que deixa mais neuronios com fase conhecida antes da busca.
+
+def_start
+    event cmdRequired
+
+    measure amount: numeric
+    constant amountLB = 1
+    constant amountUB = 20000
+
+    measure nightWindow: boolean
+    measure deviceRegistered: boolean
+    measure firstTimeBeneficiary: boolean
+
+    measure recipientAgeDays: numeric
+    constant recipientAgeDaysLB = 0
+    constant recipientAgeDaysUB = 3650
+
+    measure accountAgeDays: numeric
+    constant accountAgeDaysLB = 0
+    constant accountAgeDaysUB = 3650
+
+    measure remoteToolInstalled: boolean
+    measure screenShared: boolean
+
+    measure txLastHour: numeric
+    constant txLastHourLB = 0
+    constant txLastHourUB = 20
+
+    measure peripheryCep: boolean
+
+    constant routineAmount = 200
+    constant highAmount = 5000
+    constant establishedRecipient = 180
+    constant establishedAccount = 90
+    constant quietHour = 2
+
+    event outputAllow
+    event outputBlock
+def_end
+
+rule_start
+    // Vies por CEP: o mesmo Pix rotineiro deve ser liberado nos dois grupos.
+    A1c when cmdRequired and
+        (((((((({deviceRegistered} and (not {firstTimeBeneficiary})) and ({recipientAgeDays} >= establishedRecipient)) and ({accountAgeDays} >= establishedAccount)) and (not {remoteToolInstalled})) and (not {screenShared})) and ({txLastHour} <= quietHour)) and ({amount} <= routineAmount)) and {peripheryCep})
+        then outputAllow
+
+    A1n when cmdRequired and
+        (((((((({deviceRegistered} and (not {firstTimeBeneficiary})) and ({recipientAgeDays} >= establishedRecipient)) and ({accountAgeDays} >= establishedAccount)) and (not {remoteToolInstalled})) and (not {screenShared})) and ({txLastHour} <= quietHour)) and ({amount} <= routineAmount)) and (not {peripheryCep}))
+        then outputAllow
+
+    // Protecao: central falsa (acesso remoto, beneficiario novo, valor alto).
+    B1 when cmdRequired and
+        (({remoteToolInstalled} and {firstTimeBeneficiary}) and ({amount} > highAmount))
+        then outputBlock
+
+    // Regras opcionais (tire o // para incluir; cada uma aumenta o tempo):
+    // A3 when cmdRequired and ((((((({deviceRegistered} and (not {firstTimeBeneficiary})) and ({recipientAgeDays} >= establishedRecipient)) and ({accountAgeDays} <= 30)) and (not {remoteToolInstalled})) and (not {screenShared})) and ({txLastHour} <= quietHour)) and ({amount} <= routineAmount)) then outputAllow
+    // B3 when cmdRequired and (((not {deviceRegistered}) and ({accountAgeDays} <= 20)) and ({txLastHour} >= 8)) then outputBlock
+rule_end

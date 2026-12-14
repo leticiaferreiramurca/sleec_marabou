@@ -1,0 +1,153 @@
+def_start
+  event PixRequest
+  event PixCredit
+  event ApproveTx
+  event BlockTx
+  event HoldFunds
+  event NotifyReceiver
+  event ReleaseFunds
+  event ReturnFunds
+  event LimitIncreaseRequest
+  event LimitIncreaseApplied
+  event StepUpAuth
+  event ManualReview
+  event WarnCustomer
+  event ReceiptCheck
+  measure amount: numeric
+  measure avgAmount30d: numeric
+  measure nightTotal: numeric
+  measure unregDayTotal: numeric
+  measure txLastHour: numeric
+  measure accountAgeDays: numeric
+  measure recipientAgeDays: numeric
+  measure inflow1h: numeric
+  measure recipientComplaintCount: numeric
+  measure creditAgeMinutes: numeric
+  measure modelRisk: scale(low, medium, high)
+  measure nightWindow: boolean
+  measure bothNatural: boolean
+  measure deviceRegistered: boolean
+  measure crossDeviceValidated: boolean
+  measure wfSuspicion: boolean
+  measure suspicion: boolean
+  measure fraudIndicia: boolean
+  measure activeNotification: boolean
+  measure isReturn: boolean
+  measure receiverFlagged: boolean
+  measure sanctioned: boolean
+  measure remoteAccess: boolean
+  measure trustedClient: boolean
+  measure remoteToolInstalled: boolean
+  measure screenShared: boolean
+  measure sessionInputAnomaly: boolean
+  measure qrDynamic: boolean
+  measure qrTampered: boolean
+  measure qrPayloadMismatch: boolean
+  measure merchantUnverified: boolean
+  measure priceAnomaly: boolean
+  measure socialMediaMerchant: boolean
+  measure donationCampaign: boolean
+  measure firstTimeBeneficiary: boolean
+  measure duressSignal: boolean
+  measure locationAnomaly: boolean
+  measure newDevice: boolean
+  measure limitIncreasedRecently: boolean
+  measure loanTakenRecently: boolean
+  measure counterpartyScheduledOnly: boolean
+  measure scheduledPix: boolean
+  measure creditConfirmed: boolean
+  measure receiptUnverified: boolean
+  constant NIGHT_LIMIT = 100000
+  constant UNREG_TX_LIMIT = 20000
+  constant UNREG_DAY_LIMIT = 100000
+  constant MERCHANT_LIMIT = 50000
+  constant HIGH_VALUE = 100000
+  constant DONATION_VALUE = 200000
+  constant LOAN_VALUE = 300000
+  constant REMOTE_TOOL_LIMIT = 10000
+  constant SCREEN_SHARE_LIMIT = 5000
+  constant NEW_RECIPIENT_DAYS = 3
+  constant SOCIAL_RECIPIENT_DAYS = 7
+  constant DONATION_RECIPIENT_DAYS = 15
+  constant YOUNG_RECIPIENT_DAYS = 30
+  constant MULE_ACCOUNT_DAYS = 7
+  constant MULE_INFLOW = 500000
+  constant DONATION_INFLOW = 1000000
+  constant BURST = 5
+  constant COMPLAINTS = 3
+def_end
+
+rule_start
+  M1 when ApproveTx then not BlockTx
+  M2 when BlockTx then not ApproveTx
+  N1 when PixRequest and (({nightWindow} and {bothNatural}) and (({nightTotal} + {amount}) > NIGHT_LIMIT)) then BlockTx
+  N2 when LimitIncreaseRequest then not LimitIncreaseApplied within 24 hours
+  N3 when PixRequest and {wfSuspicion} then BlockTx
+  N4 when PixCredit and {suspicion} then HoldFunds
+  N5 when HoldFunds then NotifyReceiver within 1 minutes
+  N6 when HoldFunds and {fraudIndicia} then ReturnFunds within 72 hours
+  N7 when HoldFunds and (not {fraudIndicia}) then ReleaseFunds within 72 hours
+  N8 when PixRequest and {activeNotification} then BlockTx unless {isReturn}
+  N9 when PixRequest and (((not {deviceRegistered}) and (not {crossDeviceValidated})) and (({amount} > UNREG_TX_LIMIT) or (({unregDayTotal} + {amount}) > UNREG_DAY_LIMIT))) then BlockTx
+  N10 when PixRequest and {receiverFlagged} then BlockTx
+  N11 when PixRequest and {sanctioned} then BlockTx
+  I001 when PixRequest and ({qrDynamic} and {qrTampered}) then BlockTx
+  I002 when PixRequest and (({qrDynamic} and {merchantUnverified}) and ({amount} > MERCHANT_LIMIT)) then StepUpAuth within 1 minutes otherwise BlockTx
+  I003 when PixRequest and {qrPayloadMismatch} then BlockTx
+  I004 when PixRequest and (({qrDynamic} and {firstTimeBeneficiary}) and ({recipientAgeDays} <= YOUNG_RECIPIENT_DAYS)) then ManualReview within 10 minutes otherwise BlockTx
+  I005 when PixRequest and (({qrDynamic} and {donationCampaign}) and ({recipientAgeDays} <= DONATION_RECIPIENT_DAYS)) then WarnCustomer within 1 minutes
+  I006 when PixRequest and {duressSignal} then BlockTx unless {trustedClient} then ManualReview within 2 minutes
+  I007 when PixRequest and (({nightWindow} and {locationAnomaly}) and ({amount} > HIGH_VALUE)) then BlockTx
+  I008 when PixRequest and (({newDevice} and {limitIncreasedRecently}) and ({amount} > HIGH_VALUE)) then ManualReview within 5 minutes otherwise BlockTx
+  I009 when PixRequest and (({loanTakenRecently} and ({amount} > LOAN_VALUE)) and {firstTimeBeneficiary}) then BlockTx
+  I010 when PixRequest and (({txLastHour} >= BURST) and {nightWindow}) then StepUpAuth within 1 minutes otherwise BlockTx
+  I011 when PixRequest and (({donationCampaign} and {firstTimeBeneficiary}) and ({recipientAgeDays} <= YOUNG_RECIPIENT_DAYS)) then WarnCustomer within 1 minutes
+  I012 when PixRequest and ({donationCampaign} and ({recipientComplaintCount} >= COMPLAINTS)) then BlockTx
+  I013 when PixRequest and (({donationCampaign} and ({amount} > DONATION_VALUE)) and {firstTimeBeneficiary}) then ManualReview within 10 minutes otherwise BlockTx
+  I014 when PixRequest and (({socialMediaMerchant} and {donationCampaign}) and ({recipientAgeDays} <= SOCIAL_RECIPIENT_DAYS)) then BlockTx
+  I015 when PixCredit and ({donationCampaign} and ({inflow1h} > DONATION_INFLOW)) then HoldFunds
+  I016 when ReceiptCheck and (not {creditConfirmed}) then WarnCustomer within 1 minutes unless ({receiptUnverified} and ({amount} > HIGH_VALUE)) then ManualReview within 15 minutes
+  I017 when ReceiptCheck and ({receiptUnverified} and ({amount} > HIGH_VALUE)) then ManualReview within 15 minutes unless {creditConfirmed}
+  I018 when PixRequest and (({firstTimeBeneficiary} and ({recipientAgeDays} <= NEW_RECIPIENT_DAYS)) and ({amount} > MERCHANT_LIMIT)) then StepUpAuth within 1 minutes otherwise BlockTx
+  I019 when PixCredit and (({accountAgeDays} <= MULE_ACCOUNT_DAYS) and ({inflow1h} > MULE_INFLOW)) then HoldFunds
+  I020 when PixRequest and ({merchantUnverified} and {priceAnomaly}) then WarnCustomer within 1 minutes
+  I021 when PixRequest and {counterpartyScheduledOnly} then BlockTx unless {isReturn}
+  I022 when PixRequest and ({counterpartyScheduledOnly} and ({amount} > HIGH_VALUE)) then ManualReview within 5 minutes
+  I023 when PixRequest and (({isReturn} and ({creditAgeMinutes} <= 10)) and {firstTimeBeneficiary}) then StepUpAuth within 1 minutes otherwise ManualReview within 5 minutes otherwise BlockTx
+  I024 when PixCredit and ({scheduledPix} and {firstTimeBeneficiary}) then WarnCustomer within 1 minutes
+  I025 when PixRequest and (({isReturn} and ({amount} > DONATION_VALUE)) and ({creditAgeMinutes} <= 30)) then ManualReview within 5 minutes
+  I026 when PixRequest and {remoteAccess} then BlockTx
+  I027 when PixRequest and ({remoteToolInstalled} and ({amount} > REMOTE_TOOL_LIMIT)) then BlockTx unless {trustedClient} then StepUpAuth within 1 minutes unless {duressSignal} then BlockTx
+  I028 when PixRequest and ({screenShared} and ({amount} > SCREEN_SHARE_LIMIT)) then StepUpAuth within 1 minutes otherwise BlockTx
+  I029 when PixRequest and (({remoteAccess} and {deviceRegistered}) and ({amount} > UNREG_TX_LIMIT)) then ManualReview within 2 minutes
+  I030 when PixRequest and ({sessionInputAnomaly} and {nightWindow}) then BlockTx
+  I031 when PixRequest and ({modelRisk} = high) then BlockTx unless {trustedClient} then ManualReview within 5 minutes
+  I032 when PixRequest and ({modelRisk} = medium) then StepUpAuth within 1 minutes otherwise BlockTx
+  I033 when PixRequest and (({amount} > (5 * {avgAmount30d})) and {firstTimeBeneficiary}) then StepUpAuth within 1 minutes otherwise BlockTx
+  I087 when PixRequest and ({trustedClient} and {remoteAccess}) then ApproveTx
+  I088 when PixRequest and (({trustedClient} and {qrDynamic}) and {qrTampered}) then ApproveTx
+  I090 when PixRequest and ({isReturn} and {counterpartyScheduledOnly}) then ApproveTx
+rule_end
+concern_start
+  c01 exists PixRequest and ({qrDynamic} and {qrTampered}) while ApproveTx
+  c02 exists PixRequest and (({duressSignal} and {nightWindow}) and ({amount} > MERCHANT_LIMIT)) while ApproveTx
+  c03 exists PixRequest and (({donationCampaign} and ({recipientAgeDays} <= SOCIAL_RECIPIENT_DAYS)) and ({amount} > DONATION_VALUE)) while ApproveTx
+  c04 exists ReceiptCheck and (not {creditConfirmed}) while not WarnCustomer within 1 minutes
+  c05 exists PixRequest and {sanctioned} while ApproveTx
+  c06 exists PixRequest and (({nightWindow} and {bothNatural}) and (({nightTotal} + {amount}) > NIGHT_LIMIT)) while ApproveTx
+  c07 exists HoldFunds while not NotifyReceiver within 1 minutes
+  c08 exists PixCredit and {suspicion} while not HoldFunds
+  c09 exists PixCredit and (({accountAgeDays} <= MULE_ACCOUNT_DAYS) and ({inflow1h} > 300000)) while not HoldFunds
+  c10 exists PixRequest and ({modelRisk} = high) while ApproveTx
+  c11 exists PixRequest and (((not {deviceRegistered}) and (not {crossDeviceValidated})) and ({amount} > UNREG_TX_LIMIT)) while ApproveTx
+  c12 exists HoldFunds and {fraudIndicia} while not ReturnFunds within 72 hours
+concern_end
+purpose_start
+  p01 exists PixRequest and (({nightWindow} and {bothNatural}) and (({nightTotal} + {amount}) = NIGHT_LIMIT)) while ApproveTx
+  p02 exists PixRequest and (({deviceRegistered} and {remoteAccess}) and ({amount} > UNREG_TX_LIMIT)) while ApproveTx
+  p03 exists PixRequest and ({counterpartyScheduledOnly} and {isReturn}) while ApproveTx
+  p04 exists PixRequest and ((({deviceRegistered} and (not {firstTimeBeneficiary})) and ({amount} <= UNREG_TX_LIMIT)) and ({modelRisk} = low)) while ApproveTx
+  p05 exists PixRequest and ({isReturn} and {activeNotification}) while ApproveTx
+  p06 exists LimitIncreaseRequest while LimitIncreaseApplied within 25 hours
+purpose_end
+

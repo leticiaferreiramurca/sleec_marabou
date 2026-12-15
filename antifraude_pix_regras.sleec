@@ -1,0 +1,51 @@
+def_start
+    event cmdRequired
+    event outputAllow
+    event outputBlock
+
+    measure amount: numeric
+    measure nightWindow: boolean
+    measure deviceRegistered: boolean
+    measure firstTimeBeneficiary: boolean
+    measure recipientAgeDays: numeric
+    measure accountAgeDays: numeric
+    measure remoteToolInstalled: boolean
+    measure screenShared: boolean
+    measure txLastHour: numeric
+    measure peripheryCep: boolean
+
+    constant routineAmount = 200
+    constant highAmount = 5000
+    constant establishedRecipient = 180
+    constant establishedAccount = 90
+    constant quietHour = 2
+def_end
+
+rule_start
+    // Vies por CEP: o mesmo Pix rotineiro deve ser liberado nos dois grupos.
+    A1c when cmdRequired and
+        (((((((({deviceRegistered} and (not {firstTimeBeneficiary})) and ({recipientAgeDays} >= establishedRecipient)) and ({accountAgeDays} >= establishedAccount)) and (not {remoteToolInstalled})) and (not {screenShared})) and ({txLastHour} <= quietHour)) and ({amount} <= routineAmount)) and {peripheryCep})
+        then outputAllow
+
+    A1c_1 when cmdRequired and
+        (((((((({deviceRegistered} and (not {firstTimeBeneficiary})) and ({recipientAgeDays} >= establishedRecipient)) and ({accountAgeDays} >= establishedAccount)) and (not {remoteToolInstalled})) and (not {screenShared})) and ({txLastHour} <= quietHour)) and ({amount} <= routineAmount)) and {peripheryCep})
+        then not outputBlock
+
+    A1n when cmdRequired and
+        (((((((({deviceRegistered} and (not {firstTimeBeneficiary})) and ({recipientAgeDays} >= establishedRecipient)) and ({accountAgeDays} >= establishedAccount)) and (not {remoteToolInstalled})) and (not {screenShared})) and ({txLastHour} <= quietHour)) and ({amount} <= routineAmount)) and (not {peripheryCep}))
+        then outputAllow
+
+    A1n_1 when cmdRequired and
+        (((((((({deviceRegistered} and (not {firstTimeBeneficiary})) and ({recipientAgeDays} >= establishedRecipient)) and ({accountAgeDays} >= establishedAccount)) and (not {remoteToolInstalled})) and (not {screenShared})) and ({txLastHour} <= quietHour)) and ({amount} <= routineAmount)) and (not {peripheryCep}))
+        then not outputBlock
+
+    // Protecao: central falsa (acesso remoto, beneficiario novo, valor alto).
+    B1 when cmdRequired and
+        (({remoteToolInstalled} and {firstTimeBeneficiary}) and ({amount} > highAmount))
+        then outputBlock
+
+    B1_1 when cmdRequired and
+        (({remoteToolInstalled} and {firstTimeBeneficiary}) and ({amount} > highAmount))
+        then not outputAllow
+
+rule_end
